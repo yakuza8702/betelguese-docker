@@ -1,0 +1,44 @@
+name: betelgeuse
+
+services:
+  betelgeuse:
+    image: ghcr.io/yakuza8702/betelguese-docker:latest
+    container_name: betelgeuse-server
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=0
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - BETELGEUSE_HOME=/opt/betelgeuse
+      - XDG_DATA_HOME=/models
+      - BETELGEUSE_MODEL=/models/betelgeuse/models/inkling-2-mini
+      - TZ=Asia/Kuala_Lumpur
+    volumes:
+      - ${AI_MODELS_PATH:-./data}:/models
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    ports:
+      - "8092:8080"
+    command:
+      - serve
+      - inkling-2-mini
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --context
+      - "16896"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+    init: true
+    stop_grace_period: 45s
+    ulimits:
+      memlock: -1
+    restart: unless-stopped

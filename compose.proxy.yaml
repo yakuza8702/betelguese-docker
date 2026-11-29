@@ -1,0 +1,9 @@
+services:
+  betelgeuse:
+    networks:
+      - default
+      - proxy
+
+networks:
+  proxy:
+    external: true
