@@ -75,12 +75,19 @@ This is an upstream Inkling chat-template/parser incompatibility, not a Docker b
 template calls `tojson(sort_keys=true)`, which the server's automatic parser generator does not
 implement.
 
-Workarounds:
+The template can be patched to remove the 400, but that only exposes a second limitation in the
+direct checkpoint engine:
 
-- Disable tools/functions/MCP in the chat client for this model.
-- Add `--skip-chat-parsing` to the server command for plain-text chat without structured tools.
-- Use a patched copy of `chat_template.jinja` with `sort_keys` removed if structured tool parsing is
-  required.
+```text
+501 direct checkpoint mode supports temperature, top-k, top-p, and min-p sampling
+```
+
+`tool_choice: "none"` works, but `auto`/`required` invoke the grammar/structured-sampling path that
+the direct engine does not support. As a result, structured agentic tool calls do **not** work with
+the v0.8 Betelgeuse direct engine, even after patching the template.
+
+Use Betelgeuse for plain chat. Use a runtime/model that supports tool-call grammars for agentic
+workloads, or wait for upstream direct-engine support.
 
 ## Secrets and local data
 
