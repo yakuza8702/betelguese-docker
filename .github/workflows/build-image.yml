@@ -31,7 +31,7 @@ jobs:
 
           mkdir -p dist
           curl -fL --retry 3 --connect-timeout 15 "${asset_url}" -o dist/betelgeuse.tar.gz
-          sha256sum dist/betelgeuse.tar.gz > dist/archive.sha256
+          (cd dist && sha256sum betelgeuse.tar.gz > archive.sha256)
 
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           echo "Resolved ${tag} from ${asset_url}"
