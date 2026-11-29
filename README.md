@@ -62,6 +62,26 @@ The validated default is 16,896 tokens. `--context 32768`, `65536`, and `131072`
 test one at a time and watch `nvidia-smi` and `docker stats`. Larger contexts are not v0.8.0
 release-validated.
 
+## Known issue: tool-calling requests
+
+Plain chat works, but requests containing a `tools` array currently fail with:
+
+```text
+400 Unable to generate parser for this template.
+Automatic parser generation failed: NotImplemented: tojson sort_keys=true not implemented
+```
+
+This is an upstream Inkling chat-template/parser incompatibility, not a Docker build problem. The
+template calls `tojson(sort_keys=true)`, which the server's automatic parser generator does not
+implement.
+
+Workarounds:
+
+- Disable tools/functions/MCP in the chat client for this model.
+- Add `--skip-chat-parsing` to the server command for plain-text chat without structured tools.
+- Use a patched copy of `chat_template.jinja` with `sort_keys` removed if structured tool parsing is
+  required.
+
 ## Secrets and local data
 
 - `.env`, `dist/`, model files, archives, checksums, and logs are gitignored.
