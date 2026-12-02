@@ -1,0 +1,56 @@
+name: Build Betelgeuse 0.9.0 image
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_run_id:
+        description: Betelgeuse-AI/Betelgeuse run containing the 0.9.0 Linux CUDA 13 package
+        required: true
+        type: string
+        default: '46662608646'
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download upstream Linux package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.upstream_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          archive=betelgeuse-0.9.0-linux-x86_64-cuda13.tar.gz
+          package_dir="$RUNNER_TEMP/betelgeuse-package"
+          gh run download "$RUN_ID" --repo Betelgeuse-AI/Betelgeuse \
+            --name betelgeuse-v0.9.0-linux-cuda13-release --dir "$package_dir"
+          cd "$package_dir"
+          grep -E '^[0-9a-f]{64}  betelgeuse-0\.9\.0-linux-x86_64-cuda13\.tar\.gz$' SHA256SUMS.txt | sha256sum --check --strict
+          tar -xOzf "$archive" build-info.json | jq -e '.version == "0.9.0" and .backend == "cuda13"'
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          mv "$archive" "$GITHUB_WORKSPACE/dist/"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile.0.9.0
+          platforms: linux/amd64
+          push: true
+          tags: ghcr.io/${{ github.repository }}:v0.9.0
+          pull: true
+          provenance: true
+          sbom: true
