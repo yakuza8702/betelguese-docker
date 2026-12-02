@@ -49,10 +49,11 @@ jobs:
 
       - name: Build the AVX2 CPU backend
         run: |
-          cmake -S upstream/ggml -B "$RUNNER_TEMP/cpu" -G Ninja \
+          cmake -S upstream -B "$RUNNER_TEMP/cpu" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
             -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_AVX512=OFF \
-            -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
+            -DLLAMA_BUILD_COMMON=OFF -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_APP=OFF \
+            -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
           cmake --build "$RUNNER_TEMP/cpu" --target ggml-cpu --parallel 4
           cp -L "$RUNNER_TEMP/cpu/bin/libggml-cpu.so.1" dist/libggml-cpu.so.1
 
