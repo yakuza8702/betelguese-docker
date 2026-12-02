@@ -15,11 +15,12 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
       - name: Download upstream Linux package
+        id: package
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.upstream_run_id }}
@@ -32,9 +33,51 @@ jobs:
             --name betelgeuse-v0.9.0-linux-cuda13-release --dir "$package_dir"
           cd "$package_dir"
           grep -E '^[0-9a-f]{64}  betelgeuse-0\.9\.0-linux-x86_64-cuda13\.tar\.gz$' SHA256SUMS.txt | sha256sum --check --strict
-          tar -xOzf "$archive" build-info.json | jq -e '.version == "0.9.0" and .backend == "cuda13"'
+          commit=$(tar -xOzf "$archive" build-info.json | jq -er '
+            select(.version == "0.9.0" and .backend == "cuda13") | .commit | select(test("^[0-9a-f]{40}$"))')
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
           mkdir -p "$GITHUB_WORKSPACE/dist"
           mv "$archive" "$GITHUB_WORKSPACE/dist/"
+
+      - name: Check out the matching upstream source
+        uses: actions/checkout@v4
+        with:
+          repository: Betelgeuse-AI/Betelgeuse
+          ref: ${{ steps.package.outputs.commit }}
+          path: upstream
+          persist-credentials: false
+
+      - name: Build the AVX2 CPU backend
+        run: |
+          cmake -S upstream/ggml -B "$RUNNER_TEMP/cpu" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+            -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_AVX512=OFF \
+            -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
+          cmake --build "$RUNNER_TEMP/cpu" --target ggml-cpu --parallel 4
+          cp -L "$RUNNER_TEMP/cpu/bin/libggml-cpu.so.1" dist/libggml-cpu.so.1
+
+      - name: Exercise CPU initialization with AVX-512 unavailable
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-user
+          mkdir "$RUNNER_TEMP/probe"
+          tar -xzf dist/betelgeuse-0.9.0-linux-x86_64-cuda13.tar.gz \
+            -C "$RUNNER_TEMP/probe" lib/libggml-base.so.1
+          cp dist/libggml-cpu.so.1 "$RUNNER_TEMP/probe/lib/"
+          cat > "$RUNNER_TEMP/probe.c" <<'C'
+          #include <dlfcn.h>
+          #include <stdio.h>
+          int main(void) {
+              void *lib = dlopen("libggml-cpu.so.1", RTLD_NOW);
+              if (!lib) { puts(dlerror()); return 1; }
+              void (*init)(void) = (void (*)(void))dlsym(lib, "ggml_cpu_init");
+              if (!init) { puts(dlerror()); return 1; }
+              init();
+              return 0;
+          }
+          C
+          cc "$RUNNER_TEMP/probe.c" -ldl -o "$RUNNER_TEMP/probe-init"
+          qemu-x86_64 -cpu Haswell -E LD_LIBRARY_PATH="$RUNNER_TEMP/probe/lib" "$RUNNER_TEMP/probe-init"
 
       - uses: docker/setup-buildx-action@v3
 

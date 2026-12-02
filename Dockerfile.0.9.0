@@ -9,6 +9,13 @@ RUN apt-get update \
 
 ADD dist/betelgeuse-0.9.0-linux-x86_64-cuda13.tar.gz /opt/betelgeuse/
 
+# The upstream packager stores each SONAME alias as a separate regular file.
+COPY dist/libggml-cpu.so.1 /opt/betelgeuse/lib/libggml-cpu.so.1
+RUN cd /opt/betelgeuse/lib \
+    && for alias in libggml-cpu.so*; do \
+           [ "$alias" = libggml-cpu.so.1 ] || ln -sf libggml-cpu.so.1 "$alias" || exit 1; \
+       done
+
 ENV BETELGEUSE_HOME=/opt/betelgeuse \
     XDG_DATA_HOME=/data \
     LD_LIBRARY_PATH=/opt/betelgeuse/lib:${LD_LIBRARY_PATH}
