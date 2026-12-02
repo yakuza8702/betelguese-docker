@@ -1,0 +1,131 @@
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 5c9fa98..15c087b 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -57,6 +57,7 @@
+ #if defined(_WIN32)
+ #elif defined(__linux__)
+ #include <sys/sysinfo.h>
++#include <unistd.h>
+ #endif
+ 
+ #if !defined(_WIN32)
+@@ -356,12 +357,15 @@ struct inkling2_server_worker {
+     std::mutex mutex;
+     json runtime_stats = {{"available", false}};
+ 
++    bool supports_images = false;
++
+     bool start(const std::vector<std::string> & args) {
+         if (!engine.start(args)) {
+             return false;
+         }
+         std::string line;
+         while (engine.read_line(line)) {
++            if (line == "INFO images=1") supports_images = true;
+             if (line.rfind("READY ", 0) == 0) {
+                 std::istringstream ready(line);
+                 std::string tag, stop_token, item;
+@@ -392,7 +396,7 @@ struct inkling2_server_worker {
+         return false;
+     }
+ 
+-    bool generate(const llama_tokens & prompt, int max_new, bool cache_prompt, const common_params_sampling & sampling,
++    bool generate(const llama_tokens & prompt, const std::vector<raw_buffer> & images, int max_new, bool cache_prompt, const common_params_sampling & sampling,
+                   const std::function<bool(llama_token)> & on_token, inkling2_worker_result & result,
+                   std::string & error_message) {
+         std::lock_guard<std::mutex> lock(mutex);
+@@ -408,6 +412,19 @@ struct inkling2_server_worker {
+                 << (sampling.ignore_eos ? 1 : 0) << " cache_prompt=" << (cache_prompt ? 1 : 0) << " seed=" << seed
+                 << " repeat_last_n=" << sampling.penalty_last_n << " repeat_penalty=" << sampling.penalty_repeat
+                 << " frequency_penalty=" << sampling.penalty_freq << " presence_penalty=" << sampling.penalty_present << ' ';
++        // The embedded CUDA worker opens each image during GEN. Keep the anonymous
++        // files alive until it finishes, including streaming and cancellation.
++        std::vector<std::unique_ptr<FILE, decltype(&std::fclose)>> image_files;
++        for (const auto & image : images) {
++            auto file = std::unique_ptr<FILE, decltype(&std::fclose)>(std::tmpfile(), std::fclose);
++            if (!file || std::fwrite(image.data(), 1, image.size(), file.get()) != image.size() ||
++                    std::fflush(file.get()) != 0) {
++                error_message = "could not stage image data for Inkling";
++                return false;
++            }
++            command << "image=/proc/self/fd/" << fileno(file.get()) << ' ';
++            image_files.push_back(std::move(file));
++        }
+         for (size_t i = 0; i < prompt.size(); ++i) {
+             if (i != 0) {
+                 command << ',';
+@@ -2020,6 +2037,7 @@ private:
+             if (!direct_worker->start(args)) {
+                 throw std::runtime_error("failed to start direct checkpoint engine");
+             }
++            chat_params.allow_image = direct_worker->supports_images;
+ 
+             slots.clear();
+             slots.emplace_back();
+@@ -4519,7 +4537,7 @@ private:
+             inkling2_worker_result result;
+             std::string error;
+             bool invalid_token = false;
+-            const bool ok = direct_worker->generate(prompt, max_new, slot.task->params.cache_prompt, slot.task->params.sampling,
++            const bool ok = direct_worker->generate(prompt, slot.task->cli_files, max_new, slot.task->params.cache_prompt, slot.task->params.sampling,
+                 [&](llama_token token) {
+                     if (token < 0 || token >= llama_vocab_n_tokens(vocab)) {
+                         invalid_token = true;
+@@ -6306,8 +6324,8 @@ server_context_meta server_context::get_meta() const {
+             /* model_tags              */ impl->model_tags,
+             /* model_path              */ impl->params_base.model.path,
+             /* model_output_modalities */ {"text"},
+-            /* has_mtmd                */ false,
+-            /* has_inp_image           */ false,
++            /* has_mtmd                */ impl->chat_params.allow_image,
++            /* has_inp_image           */ impl->chat_params.allow_image,
+             /* has_inp_audio           */ false,
+             /* has_inp_video           */ false,
+             /* has_cap_chat            */ true,
+@@ -6475,7 +6493,24 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
+         // process prompt
+         std::vector<server_tokens> inputs;
+ 
+-        if (res_type != TASK_RESPONSE_TYPE_NONE && ctx_server.mctx != nullptr) {
++        if (!files.empty() && !ctx_server.mctx && meta->chat_params.allow_image) {
++            const std::string rendered = prompt.get<std::string>();
++            const std::string marker = get_media_marker();
++            size_t start = 0;
++            llama_tokens tokens;
++            for (size_t i = 0; i <= files.size(); ++i) {
++                const auto end = rendered.find(marker, start);
++                if ((end == std::string::npos) != (i == files.size())) {
++                    throw std::invalid_argument("chat template image marker count differs from image count");
++                }
++                auto part = common_tokenize(ctx_server.vocab, rendered.substr(start, end - start), i == 0, true);
++                tokens.insert(tokens.end(), part.begin(), part.end());
++                if (end == std::string::npos) break;
++                tokens.push_back(200054); // Inkling processor image_token
++                start = end + marker.size();
++            }
++            inputs.emplace_back(tokens, false);
++        } else if (res_type != TASK_RESPONSE_TYPE_NONE && ctx_server.mctx != nullptr) {
+             // This is the case used by OAI compatible chat path with MTMD. TODO It can be moved to the path below.
+             inputs.push_back(process_mtmd_prompt(ctx_server.mctx, prompt.get<std::string>(), files, ctx_server.init_opt));
+         } else {
+@@ -6491,6 +6526,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
+             task.id = rd.get_new_id();
+ 
+             task.tokens = std::move(inputs[i]);
++            if (!ctx_server.mctx) task.cli_files = files;
+             task.params = server_schema::eval_llama_cmpl_schema(
+                     ctx_server.vocab,
+                     params,
+diff --git a/tools/server/server-task.h b/tools/server/server-task.h
+index 308815d..2d9791b 100644
+--- a/tools/server/server-task.h
++++ b/tools/server/server-task.h
+@@ -323,6 +323,7 @@ struct server_task {
+         copy.params    = params;
+         copy.type      = type;
+         copy.tokens    = tokens.clone();
++        copy.cli_files = cli_files;
+         copy.id_slot   = -1; // child tasks cannot specify slot
+ 
+         // use different sampling seed for each child

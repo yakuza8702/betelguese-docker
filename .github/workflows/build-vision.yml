@@ -1,0 +1,33 @@
+name: Build Inkling image-input server
+on:
+  push:
+    branches: [betelguese-image-support]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Betelgeuse-AI/Betelgeuse
+          ref: 0c5e5203f69b5e78a78e138a4ff3e629a194030d
+          path: upstream
+          persist-credentials: false
+      - name: Free space for CUDA compilation
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build and publish vision image
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}:v0.9.0-image
+        run: |
+          docker build --progress=plain -f Dockerfile.vision -t "$IMAGE" .
+          docker run --rm "$IMAGE" --help
+          docker push "$IMAGE"

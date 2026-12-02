@@ -1,0 +1,20 @@
+FROM nvidia/cuda:13.3.0-devel-ubuntu24.04 AS build
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential ca-certificates cmake git libssl-dev liburing-dev ninja-build python3
+WORKDIR /src
+COPY upstream/ .
+COPY inkling-chat-images.patch /tmp/
+RUN git apply /tmp/inkling-chat-images.patch
+RUN stub=/usr/local/cuda/targets/x86_64-linux/lib/stubs && ln -sf libcuda.so "$stub/libcuda.so.1" \
+    && LDFLAGS="-Wl,-rpath-link,$stub" cmake -S . -B build -G Ninja \
+       -DCMAKE_BUILD_TYPE=Release -DBETELGEUSE_VERSION=0.9.0 -DLLAMA_BUILD_IS_DEV=OFF \
+       -DGGML_CUDA=ON -DGGML_CUDA_FA=ON -DGGML_CUDA_GRAPHS=ON \
+       -DGGML_CUDA_ARCHITECTURES=86 -DCMAKE_CUDA_ARCHITECTURES=86 \
+       -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_AVX512=OFF \
+       -DLLAMA_BUILD_INKLING2_ENGINE=ON -DLLAMA_BUILD_SERVER=ON \
+       -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF \
+       -DCMAKE_INSTALL_RPATH='$ORIGIN/../lib' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+    && cmake --build build --parallel 2 --target llama-server
+
+FROM ghcr.io/yakuza8702/betelguese-docker@sha256:c22a1fb36f711ff8ef3f058142a6f4e49dd9e4a021a5e761e634c8cb86d6e394
+COPY --from=build /src/build/bin/bel-server /opt/betelgeuse/bin/
+COPY --from=build /src/build/bin/*.so* /opt/betelgeuse/lib/
