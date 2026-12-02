@@ -1,0 +1,34 @@
+diff --git a/common/parsers/inkling2.cpp b/common/parsers/inkling2.cpp
+index f78296c..6f8f611 100644
+--- a/common/parsers/inkling2.cpp
++++ b/common/parsers/inkling2.cpp
+@@ -83,7 +83,9 @@ common_chat_params common_chat_params_init_inkling2(const common_chat_template &
+             // Whatever precedes the JSON marker is the function name rendered by the
+             // template. Drop it instead of exposing it as assistant content. Keep the
+             // name-skipping inside the trigger rule so the grammar covers all calls.
+-            auto call       = p.until(TOOL_START) + TOOL_START + tool_choice + MSG_END;
++            // An incomplete JSON prefix can disappear on the next PEG parse. Stream
++            // each call only after its message boundary has been recognized.
++            auto call       = p.atomic(p.until(TOOL_START) + TOOL_START + tool_choice + MSG_END);
+             auto max_calls  = inputs.parallel_tool_calls ? -1 : 1;
+             auto calls      = p.trigger_rule("tool-call", p.repeat(call, 1, max_calls));
+             auto tool_part  = inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED ? calls : p.optional(calls);
+diff --git a/tests/test-chat.cpp b/tests/test-chat.cpp
+index 5c4a96e..cc4a240 100644
+--- a/tests/test-chat.cpp
++++ b/tests/test-chat.cpp
+@@ -2111,6 +2111,14 @@ static void test_inkling2_parser(const std::string & template_path, bool detaile
+         .expect(message_assist_thoughts)
+         .run();
+ 
++    // A streamed prefix can still become an invalid call on the next token.
++    tst.test("read<|content_invoke_tool_json|>"
++             R"({"name":"read","args":{)")
++        .tools({ { "read", "Read a file", R"({"type":"object","properties":{"path":{"type":"string"}}})" } })
++        .is_partial(true)
++        .expect(message_assist_empty)
++        .run();
++
+     // Tool call; the name before the JSON marker must not leak into content
+     tst.test("<|content_thinking|>I need to call a function.<|end_message|>"
+              "special_function<|content_invoke_tool_json|>"
