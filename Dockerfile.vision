@@ -8,8 +8,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends build-essential
 WORKDIR /src
 COPY upstream/ .
 COPY --from=ui /ui/dist/ tools/ui/dist/
-COPY inkling-chat-images.patch inkling-stream-tools.patch /tmp/
-RUN git apply /tmp/inkling-chat-images.patch /tmp/inkling-stream-tools.patch
+COPY inkling-chat-images.patch inkling-stream-tools.patch inkling-cisa-verify.patch /tmp/
+RUN git apply /tmp/inkling-chat-images.patch /tmp/inkling-stream-tools.patch /tmp/inkling-cisa-verify.patch
 RUN stub=/usr/local/cuda/targets/x86_64-linux/lib/stubs && ln -sf libcuda.so "$stub/libcuda.so.1" \
     && LDFLAGS="-Wl,-rpath-link,$stub" cmake -S . -B build -G Ninja \
        -DCMAKE_BUILD_TYPE=Release -DBETELGEUSE_VERSION=0.9.0 -DLLAMA_BUILD_IS_DEV=OFF \

@@ -1,7 +1,7 @@
 name: Build Inkling image-input server
 on:
   push:
-    branches: [betelguese-image-support]
+    branches: [cisa-fix]
   workflow_dispatch:
 permissions:
   contents: read
@@ -26,7 +26,7 @@ jobs:
           password: ${{ github.token }}
       - name: Build and publish vision image
         env:
-          IMAGE: ghcr.io/${{ github.repository }}:v0.9.0-image
+          IMAGE: ghcr.io/${{ github.repository }}:v0.9.0-cisa-fix
         run: |
           docker build --progress=plain -f Dockerfile.vision -t "$IMAGE" .
           docker run --rm "$IMAGE" --help

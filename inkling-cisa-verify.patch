@@ -1,0 +1,74 @@
+--- a/tools/inkling2/ink2_engine.cu
++++ b/tools/inkling2/ink2_engine.cu
+@@ -6318,6 +6318,7 @@
+     float *pm, *pl, *po;
+     float* host_embed;
+     float* host_logits;
++    int* row_positions;
+     float* saved_logits;
+     float* margin;
+     int* best;
+@@ -6362,6 +6363,7 @@
+     auto ints = [](size_t n) { return (int*) dalloc(n * sizeof(int)); };
+     V.ids = ints((size_t) NCALLS * T * TOPK); V.rows = ints(T * TOPK); V.slot = ints(T * TOPK);
+     V.tile_e = ints(T * TOPK); V.tile_r0 = ints(T * TOPK); V.ntiles = ints(1);
++    V.row_positions = ints(T);
+     V.eoff = ints(NE); V.ecnt = ints(NE); V.best = ints(T); V.margin = dfloats(T);
+     V.feat = (__nv_bfloat16*) dalloc((size_t) T * 4 * H * sizeof(__nv_bfloat16));
+     const size_t splits = (size_t) T * NQ * std::max(E.nchunk_slide, (E.ctx + CHUNK - 1) / CHUNK);
+@@ -6693,6 +6695,11 @@
+ #include "ink2_latent.cuh"
+ #include "ink2_cisa.cuh"
+ 
++// The graph is replayed at different base positions on each verification round.
++__global__ void k_verify_row_positions(const int* base, int* positions) {
++    positions[threadIdx.x] = *base + threadIdx.x;
++}
++
+ void attention_b(RowWorkspace& w, const Layer& Y, Slot& S, const float* xq, int sq, const float* xk, int sk, const float* xv, int sv,
+                  int T, int pos0, bool verify) {
+     const int np = Y.proj.n;
+@@ -6723,6 +6730,24 @@
+         sgemm(W, OFF_K, H, xq, sq, P, np, T);
+         sgemm(W + (size_t) Y.off_k * H, Y.n_k, H, xk, sk, P + Y.off_k, np, T);
+         sgemm(W + (size_t) Y.off_v * H, Y.n_v, H, xv, sv, P + Y.off_v, np, T);
++    }
++    if (verify && Y.full && (lat_direct_slot(g_slot) || cisa_slot_enabled(g_slot))) {
++        // Each row must see its own causal shortlist and the decode-format KV prefix.
++        // Speculative suffix rows are overwritten before their positions are used again.
++        int* base_pos = E.d_pos;
++        float* decode_att = E.att;
++        for (int t = 0; t < T; ++t) {
++            E.d_pos = V.row_positions + t;
++            E.att = w.att + (size_t) t * QD;
++            float* row = P + (size_t) t * np;
++            if (!cisa_slot_enabled(g_slot)) lat_decode_attn(g_slot, Y, S, row, E.nchunk_full);
++            else if (lat_direct_slot(g_slot)) cisa_decode_lat(g_slot, Y, S, row);
++            else cisa_decode_raw(g_slot, Y, S, row);
++        }
++        E.d_pos = base_pos;
++        E.att = decode_att;
++        gemm(Y.wo, w.att, QD, w.attn_out, H, T);
++        return;
+     }
+     kb_head_clip<<<dim3(NQ, T), 128>>>(P, np, Y.q_scale, HD, QK_CLIP, Y.full, pos0);
+     const bool latent = Y.full && lat_direct_slot(g_slot);
+@@ -8341,6 +8366,7 @@
+ }
+ 
+ void verify_device(int T, bool copy_logits) {
++    k_verify_row_positions<<<1, T>>>(E.d_pos, V.row_positions);
+     forward_rows(V, T, -1, true);
+     if (E.oracle_ready && E.gpu_fetch_active && E.oracle_batch_io_d) {
+         k_oracle_pack_verify_outer<<<T, 12 * TOPK>>>(V.ids, T, E.oracle_batch_io_d);
+@@ -8754,8 +8780,8 @@
+         return 2;
+     }
+     if (experimental_attention) {
+-        if (spec && (!g_spec_ngram_mod || sparse_attention)) {
+-            std::fprintf(stderr, "latent attention supports native ngram-mod only with dense attention; DSpark and sparse CISA are unsupported\n");
++        if (spec && draft_checkpoint.empty() && (!g_spec_ngram_mod || sparse_attention)) {
++            std::fprintf(stderr, "latent or sparse attention requires an explicit DSpark checkpoint for speculation, or dense attention with ngram-mod\n");
+             return 2;
+         }
+         if (E.ctx <= 0 || E.ctx > 262144) {
