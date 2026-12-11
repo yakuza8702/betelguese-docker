@@ -1,15 +1,8 @@
-FROM node:24-bookworm AS ui
-ARG BETELGEUSE_VERSION=0.9.0
-WORKDIR /ui
-COPY upstream/tools/ui/ .
-RUN npm ci && LLAMA_BUILD_NUMBER=${BETELGEUSE_VERSION} npm run build && test -s dist/index.html
-
 FROM nvidia/cuda:13.3.0-devel-ubuntu24.04 AS build
 ARG BETELGEUSE_VERSION=0.9.0
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential ca-certificates cmake curl git libssl-dev liburing-dev ninja-build python3
 WORKDIR /src
 COPY upstream/ .
-COPY --from=ui /ui/dist/ tools/ui/dist/
 COPY inkling-chat-images.patch inkling-stream-tools.patch inkling-cisa-verify.patch /tmp/
 # inkling-chat-images may already be upstream at the resolved ref (integrated
 # in v0.10.0) and inkling-stream-tools is best-effort; inkling-cisa-verify is
@@ -25,14 +18,18 @@ RUN set -eux; \
     done; \
     git apply /tmp/inkling-cisa-verify.patch; \
     echo "applied inkling-cisa-verify.patch (required)"
+# UI assets are provisioned by upstream's CMake (scripts/ui-assets.cmake):
+# with LLAMA_BUILD_UI=OFF and LLAMA_USE_PREBUILT_UI=ON it downloads the
+# prebuilt chat UI from the HF bucket. HF_UI_VERSION=latest avoids deriving
+# a bogus bucket version from BETELGEUSE_VERSION (not a llama.cpp b-number).
 RUN stub=/usr/local/cuda/targets/x86_64-linux/lib/stubs && ln -sf libcuda.so "$stub/libcuda.so.1" \
-    && LDFLAGS="-Wl,-rpath-link,$stub" cmake -S . -B build -G Ninja \
+    && LDFLAGS="-Wl,-rpath-link,$stub" HF_UI_VERSION=latest cmake -S . -B build -G Ninja \
        -DCMAKE_BUILD_TYPE=Release -DBETELGEUSE_VERSION=${BETELGEUSE_VERSION} -DLLAMA_BUILD_IS_DEV=OFF \
        -DGGML_CUDA=ON -DGGML_CUDA_FA=ON -DGGML_CUDA_GRAPHS=ON \
        -DGGML_CUDA_ARCHITECTURES=86 -DCMAKE_CUDA_ARCHITECTURES=86 \
        -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_AVX512=OFF \
        -DLLAMA_BUILD_INKLING2_ENGINE=ON -DLLAMA_BUILD_SERVER=ON \
-       -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF \
+       -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_USE_PREBUILT_UI=ON -DLLAMA_BUILD_UI=OFF \
        -DCMAKE_INSTALL_RPATH='$ORIGIN/../lib' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
     && cmake --build build --parallel 2 --target llama-server test-chat
 
