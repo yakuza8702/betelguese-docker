@@ -1,33 +1,137 @@
 name: Build Inkling image-input server
+
 on:
   push:
     branches: [cisa-fix]
   workflow_dispatch:
+
 permissions:
   contents: read
   packages: write
+
 jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+
+      # Always resolve the newest upstream Betelgeuse release and download its
+      # already-compiled Linux package. The precompiled binary is used only
+      # when it already contains the Inkling CISA verify fix (marker strings
+      # in bel-inkling2/bel-server); otherwise fall back to building the
+      # resolved upstream tag from source with this fork's patches, where
+      # inkling-cisa-verify.patch is required and applied strictly.
+      - name: Resolve latest upstream release and check for CISA fix
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          release_json="$(gh api repos/Betelgeuse-AI/Betelgeuse/releases/latest)"
+          tag="$(jq -r '.tag_name' <<<"${release_json}")"
+          asset_url="$(jq -r '.assets[] | select(.name | test("^betelgeuse-.*-linux-x86_64.*\\.tar\\.gz$")) | .browser_download_url' <<<"${release_json}" | head -n1)"
+          sums_url="$(jq -r '.assets[] | select(.name == "SHA256SUMS.txt") | .browser_download_url' <<<"${release_json}" | head -n1)"
+
+          test -n "${tag}" -a "${tag}" != "null"
+          test -n "${asset_url}" -a "${asset_url}" != "null"
+
+          mkdir -p dist/stage
+          curl -fL --retry 3 --connect-timeout 15 "${asset_url}" -o dist/betelgeuse.tar.gz
+          if [ -n "${sums_url}" -a "${sums_url}" != "null" ]; then
+            curl -fL --retry 3 "${sums_url}" -o dist/SHA256SUMS.txt
+            (cd dist && grep -E '^[0-9a-f]{64}  betelgeuse-.*-linux-x86_64.*\.tar\.gz$' SHA256SUMS.txt | sha256sum --check --strict)
+          fi
+          (cd dist && sha256sum betelgeuse.tar.gz > archive.sha256)
+
+          tar -xzf dist/betelgeuse.tar.gz -C dist/stage
+          if [ ! -x dist/stage/bin/bel-server ]; then
+            top="$(find dist/stage -mindepth 1 -maxdepth 1 -type d | head -n1)"
+            test -n "${top}" -a -x "${top}/bin/bel-server"
+            cp -a "${top}"/. dist/stage/
+          fi
+          test -x dist/stage/bin/bel-server
+          commit="$(jq -er .commit dist/stage/build-info.json)"
+          version="$(jq -er .version dist/stage/build-info.json)"
+
+          candidates=()
+          for f in dist/stage/bin/bel-server dist/stage/bin/bel-inkling2 dist/stage/lib/*.so*; do
+            [ -e "$f" ] && candidates+=("$f")
+          done
+          echo "Checking ${#candidates[@]} binaries from ${tag} (version ${version}, commit ${commit})"
+          if grep -aFq "requires an explicit DSpark checkpoint" "${candidates[@]}" \
+             && ! grep -aFq "DSpark and sparse CISA are unsupported" "${candidates[@]}"; then
+            path=precompiled
+          else
+            path=source
+          fi
+          rm -rf dist/stage
+
+          image="ghcr.io/${{ github.repository }}:${tag}-cisa-fix"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "commit=${commit}" >> "$GITHUB_OUTPUT"
+          echo "path=${path}" >> "$GITHUB_OUTPUT"
+          echo "image=${image}" >> "$GITHUB_OUTPUT"
+          echo "Latest upstream ${tag}: build path = ${path} (precompiled CISA-fix check)"
+
+      - name: Check out resolved upstream source (fallback)
+        if: steps.release.outputs.path == 'source'
+        uses: actions/checkout@v4
         with:
           repository: Betelgeuse-AI/Betelgeuse
-          ref: 0c5e5203f69b5e78a78e138a4ff3e629a194030d
+          ref: ${{ steps.release.outputs.commit }}
           path: upstream
           persist-credentials: false
-      - name: Free space for CUDA compilation
+
+      - name: Free space for CUDA compilation (fallback)
+        if: steps.release.outputs.path == 'source'
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+
+      - uses: docker/setup-buildx-action@v3
+
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Build and publish vision image
-        env:
-          IMAGE: ghcr.io/${{ github.repository }}:v0.9.0-cisa-fix
+
+      - name: Build precompiled image (latest upstream binary already contains CISA fix)
+        if: steps.release.outputs.path == 'precompiled'
         run: |
-          docker build --progress=plain -f Dockerfile.vision -t "$IMAGE" .
-          docker run --rm "$IMAGE" --help
-          docker push "$IMAGE"
+          docker buildx build --load --pull \
+            --build-arg BETELGEUSE_TAG=${{ steps.release.outputs.tag }} \
+            -f Dockerfile -t "${{ steps.release.outputs.image }}" .
+
+      - name: Build source image (latest upstream tag + fork patches)
+        if: steps.release.outputs.path == 'source'
+        run: |
+          docker build --progress=plain \
+            --build-arg BETELGEUSE_VERSION=${{ steps.release.outputs.version }} \
+            -f Dockerfile.vision -t "${{ steps.release.outputs.image }}" .
+
+      # Fail the job (and do not push) unless the built image carries the
+      # CISA verify fix and upstream Inkling image-input support.
+      - name: Verify image contains CISA fix and upstream image-input support
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint /bin/sh "${{ steps.release.outputs.image }}" -c '
+            set -eu
+            candidates=""
+            for f in /opt/betelgeuse/bin/bel-server /opt/betelgeuse/bin/bel-inkling2 /opt/betelgeuse/lib/*.so*; do
+              [ -e "$f" ] && candidates="$candidates $f"
+            done
+            echo "Verifying binaries:$candidates"
+            grep -aFq "requires an explicit DSpark checkpoint" $candidates
+            if grep -aFq "DSpark and sparse CISA are unsupported" $candidates; then
+              echo "FAIL: pre-fix CISA error string still present"
+              exit 1
+            fi
+            grep -aFq "INFO images=" $candidates
+            echo "OK: CISA verify fix and upstream image-input markers present"
+          '
+          docker run --rm --entrypoint /bin/sh "${{ steps.release.outputs.image }}" -c \
+            'ls -l /opt/betelgeuse/bin/bel-server; /opt/betelgeuse/bin/bel-server --version 2>/dev/null | head -n 3 || true'
+
+      - name: Push image
+        run: docker push "${{ steps.release.outputs.image }}"

@@ -24,13 +24,18 @@ jobs:
 
           release_json="$(gh api repos/Betelgeuse-AI/Betelgeuse/releases/latest)"
           tag="$(jq -r '.tag_name' <<<"${release_json}")"
-          asset_url="$(jq -r '.assets[] | select(.name | test("^betelgeuse-.*-linux-x86_64-sm86\\.tar\\.gz$")) | .browser_download_url' <<<"${release_json}" | head -n1)"
+          asset_url="$(jq -r '.assets[] | select(.name | test("^betelgeuse-.*-linux-x86_64.*\\.tar\\.gz$")) | .browser_download_url' <<<"${release_json}" | head -n1)"
+          sums_url="$(jq -r '.assets[] | select(.name == "SHA256SUMS.txt") | .browser_download_url' <<<"${release_json}" | head -n1)"
 
           test -n "${tag}" -a "${tag}" != "null"
           test -n "${asset_url}" -a "${asset_url}" != "null"
 
           mkdir -p dist
           curl -fL --retry 3 --connect-timeout 15 "${asset_url}" -o dist/betelgeuse.tar.gz
+          if [ -n "${sums_url}" -a "${sums_url}" != "null" ]; then
+            curl -fL --retry 3 "${sums_url}" -o dist/SHA256SUMS.txt
+            (cd dist && grep -E '^[0-9a-f]{64}  betelgeuse-.*-linux-x86_64.*\.tar\.gz$' SHA256SUMS.txt | sha256sum --check --strict)
+          fi
           (cd dist && sha256sum betelgeuse.tar.gz > archive.sha256)
 
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"

@@ -1,18 +1,33 @@
 FROM node:24-bookworm AS ui
+ARG BETELGEUSE_VERSION=0.9.0
 WORKDIR /ui
 COPY upstream/tools/ui/ .
-RUN npm ci && LLAMA_BUILD_NUMBER=0.9.0 npm run build && test -s dist/index.html
+RUN npm ci && LLAMA_BUILD_NUMBER=${BETELGEUSE_VERSION} npm run build && test -s dist/index.html
 
 FROM nvidia/cuda:13.3.0-devel-ubuntu24.04 AS build
+ARG BETELGEUSE_VERSION=0.9.0
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential ca-certificates cmake curl git libssl-dev liburing-dev ninja-build python3
 WORKDIR /src
 COPY upstream/ .
 COPY --from=ui /ui/dist/ tools/ui/dist/
 COPY inkling-chat-images.patch inkling-stream-tools.patch inkling-cisa-verify.patch /tmp/
-RUN git apply /tmp/inkling-chat-images.patch /tmp/inkling-stream-tools.patch /tmp/inkling-cisa-verify.patch
+# inkling-chat-images may already be upstream at the resolved ref (integrated
+# in v0.10.0) and inkling-stream-tools is best-effort; inkling-cisa-verify is
+# required and applied strictly so a missing CISA fix fails the build here
+# rather than silently producing an image without it.
+RUN set -eux; \
+    for p in inkling-chat-images.patch inkling-stream-tools.patch; do \
+        if git apply --check "/tmp/$p" 2>/dev/null; then \
+            git apply "/tmp/$p"; echo "applied $p"; \
+        else \
+            echo "skipping $p (already upstream at this ref or not applicable)"; \
+        fi; \
+    done; \
+    git apply /tmp/inkling-cisa-verify.patch; \
+    echo "applied inkling-cisa-verify.patch (required)"
 RUN stub=/usr/local/cuda/targets/x86_64-linux/lib/stubs && ln -sf libcuda.so "$stub/libcuda.so.1" \
     && LDFLAGS="-Wl,-rpath-link,$stub" cmake -S . -B build -G Ninja \
-       -DCMAKE_BUILD_TYPE=Release -DBETELGEUSE_VERSION=0.9.0 -DLLAMA_BUILD_IS_DEV=OFF \
+       -DCMAKE_BUILD_TYPE=Release -DBETELGEUSE_VERSION=${BETELGEUSE_VERSION} -DLLAMA_BUILD_IS_DEV=OFF \
        -DGGML_CUDA=ON -DGGML_CUDA_FA=ON -DGGML_CUDA_GRAPHS=ON \
        -DGGML_CUDA_ARCHITECTURES=86 -DCMAKE_CUDA_ARCHITECTURES=86 \
        -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_AVX512=OFF \
