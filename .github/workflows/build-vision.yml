@@ -112,48 +112,53 @@ jobs:
             --build-arg BETELGEUSE_VERSION=${{ steps.release.outputs.version }} \
             -f Dockerfile.vision -t "${{ steps.release.outputs.image }}" .
 
-      # Diagnostics go to the step summary first (readable via the check-runs
-      # API without job-log access), then assertions fail the job (and skip
-      # the push) unless the built image carries the CISA verify fix and
-      # upstream Inkling image-input support.
+      # Diagnostics are emitted as workflow-command warnings (annotations,
+      # readable via the check-runs API without job-log access) and to the
+      # step summary, then assertions fail the job (and skip the push)
+      # unless the built image carries the CISA verify fix and upstream
+      # Inkling image-input support.
       - name: Verify image contains CISA fix and upstream image-input support
         run: |
           set -uo pipefail
           image="${{ steps.release.outputs.image }}"
+          diag="$(mktemp)"
           {
-            echo "## Verify diagnostics"
             echo "image: ${image}"
             echo "path: ${{ steps.release.outputs.path }} tag: ${{ steps.release.outputs.tag }}"
-            echo '### docker images'
-            docker images --digests | grep -F betelguese-docker || true
-            echo '### /opt/betelgeuse layout'
-            docker run --rm --entrypoint /bin/sh "${image}" -c 'ls -lh /opt/betelgeuse/bin/ /opt/betelgeuse/lib/ 2>&1 | head -n 60' || echo "docker run ls failed rc=$?"
-            echo '### marker counts per binary (new CISA fix / old CISA error / INFO images)'
+            echo "--- docker images (betelguese-docker) ---"
+            docker images --digests | grep -F betelguese-docker || echo "(no betelguese-docker image loaded locally)"
+            echo "--- docker image inspect ---"
+            docker image inspect "${image}" --format '{{.Id}} entrypoint={{.Config.Entrypoint}}' 2>&1 || echo "IMAGE NOT FOUND LOCALLY"
+            echo "--- /opt/betelgeuse layout ---"
+            docker run --rm --entrypoint /bin/sh "${image}" -c 'ls -lh /opt/betelgeuse/bin/ /opt/betelgeuse/lib/ 2>&1 | head -n 20' || echo "docker run ls failed"
+            echo "--- marker counts per file new/old/info (0 = absent) ---"
             docker run --rm --entrypoint /bin/sh "${image}" -c '
-              for f in /opt/betelgeuse/bin/bel-server /opt/betelgeuse/bin/bel-inkling2 /opt/betelgeuse/lib/*.so*; do
-                [ -e "$f" ] || continue
+              find /opt/betelgeuse -type f \( -name "bel-*" -o -name "*.so*" \) 2>/dev/null | sort | while read -r f; do
                 printf "%s new=%s old=%s info=%s\n" "$f" \
-                  "$(grep -aFc "requires an explicit DSpark checkpoint" "$f" || true)" \
-                  "$(grep -aFc "DSpark and sparse CISA are unsupported" "$f" || true)" \
-                  "$(grep -aFc "INFO images=" "$f" || true)"
+                  "$(grep -aFc "requires an explicit DSpark checkpoint" "$f" 2>/dev/null || true)" \
+                  "$(grep -aFc "DSpark and sparse CISA are unsupported" "$f" 2>/dev/null || true)" \
+                  "$(grep -aFc "INFO images=" "$f" 2>/dev/null || true)"
               done
-            ' || echo "docker run markers failed rc=$?"
-            echo '### bel-server --version'
+            ' || echo "docker run markers failed"
+            echo "--- bel-server --version ---"
             docker run --rm --entrypoint /bin/sh "${image}" -c '/opt/betelgeuse/bin/bel-server --version 2>&1 | head -n 3; true' || true
-          } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          } > "${diag}" 2>&1
+          cat "${diag}"
+          cat "${diag}" >> "$GITHUB_STEP_SUMMARY"
+          while IFS= read -r line; do
+            esc="$(printf '%s' "${line}" | cut -c1-900 | sed 's/%/%25/g')"
+            echo "::warning title=Verify diagnostics::${esc}"
+          done < "${diag}"
           docker run --rm --entrypoint /bin/sh "${image}" -c '
             set -eu
-            candidates=""
-            for f in /opt/betelgeuse/bin/bel-server /opt/betelgeuse/bin/bel-inkling2 /opt/betelgeuse/lib/*.so*; do
-              [ -e "$f" ] && candidates="$candidates $f"
-            done
-            echo "Verifying binaries:$candidates"
-            grep -aFq "requires an explicit DSpark checkpoint" $candidates
-            if grep -aFq "DSpark and sparse CISA are unsupported" $candidates; then
+            files="$(find /opt/betelgeuse -type f \( -name "bel-*" -o -name "*.so*" \) 2>/dev/null)"
+            echo "Verifying files: $files"
+            grep -aFq "requires an explicit DSpark checkpoint" $files
+            if grep -aFq "DSpark and sparse CISA are unsupported" $files; then
               echo "FAIL: pre-fix CISA error string still present"
               exit 1
             fi
-            grep -aFq "INFO images=" $candidates
+            grep -aFq "INFO images=" $files
             echo "OK: CISA verify fix and upstream image-input markers present"
           '
 
