@@ -44,5 +44,9 @@ RUN export LD_LIBRARY_PATH="/src/build/bin:/usr/local/cuda/targets/x86_64-linux/
     && grep -iq '<!doctype html' /tmp/chat.html
 
 FROM ghcr.io/yakuza8702/betelguese-docker@sha256:c22a1fb36f711ff8ef3f058142a6f4e49dd9e4a021a5e761e634c8cb86d6e394
+# Remove stale libraries from the pinned base image first: versioned .so
+# filenames differ between upstream versions, so a plain COPY leaves old
+# libs (with old code/strings) sitting next to the new ones.
+RUN rm -rf /opt/betelgeuse/lib/* && mkdir -p /opt/betelgeuse/lib /opt/betelgeuse/bin && rm -f /opt/betelgeuse/bin/bel-server
 COPY --from=build /src/build/bin/bel-server /opt/betelgeuse/bin/
 COPY --from=build /src/build/bin/*.so* /opt/betelgeuse/lib/

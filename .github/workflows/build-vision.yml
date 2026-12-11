@@ -127,9 +127,10 @@ jobs:
             old=$(grep -aFo "DSpark and sparse CISA are unsupported" $targets 2>/dev/null | wc -l)
             info=$(grep -aFo "INFO images=" $targets 2>/dev/null | wc -l)
             dspark=$(grep -aFo "DSpark" $targets 2>/dev/null | wc -l)
+            oldfiles=$(grep -aFl "DSpark and sparse CISA are unsupported" $targets 2>/dev/null | tr '\n' ',' | cut -c1-220)
             bs=$(stat -c%s /opt/betelgeuse/bin/bel-server 2>/dev/null || echo missing)
             nfiles=$(find /opt/betelgeuse -type f \( -name "bel-*" -o -name "*.so*" \) 2>/dev/null | wc -l)
-            printf "bel-server=%s files=%s new=%s old=%s info=%s dspark=%s" "$bs" "$nfiles" "$new" "$old" "$info" "$dspark"
+            printf "bel-server=%s files=%s new=%s old=%s info=%s dspark=%s oldfiles=%s" "$bs" "$nfiles" "$new" "$old" "$info" "$dspark" "$oldfiles"
             for f in /opt/betelgeuse/bin/bel-server /opt/betelgeuse/lib/libserver-context.so; do
               if [ -e "$f" ]; then
                 printf " | %s new=%s old=%s info=%s" "$(basename "$f")" \
