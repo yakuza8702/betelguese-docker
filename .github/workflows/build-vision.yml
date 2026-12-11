@@ -112,12 +112,36 @@ jobs:
             --build-arg BETELGEUSE_VERSION=${{ steps.release.outputs.version }} \
             -f Dockerfile.vision -t "${{ steps.release.outputs.image }}" .
 
-      # Fail the job (and do not push) unless the built image carries the
-      # CISA verify fix and upstream Inkling image-input support.
+      # Diagnostics go to the step summary first (readable via the check-runs
+      # API without job-log access), then assertions fail the job (and skip
+      # the push) unless the built image carries the CISA verify fix and
+      # upstream Inkling image-input support.
       - name: Verify image contains CISA fix and upstream image-input support
         run: |
-          set -euo pipefail
-          docker run --rm --entrypoint /bin/sh "${{ steps.release.outputs.image }}" -c '
+          set -uo pipefail
+          image="${{ steps.release.outputs.image }}"
+          {
+            echo "## Verify diagnostics"
+            echo "image: ${image}"
+            echo "path: ${{ steps.release.outputs.path }} tag: ${{ steps.release.outputs.tag }}"
+            echo '### docker images'
+            docker images --digests | grep -F betelguese-docker || true
+            echo '### /opt/betelgeuse layout'
+            docker run --rm --entrypoint /bin/sh "${image}" -c 'ls -lh /opt/betelgeuse/bin/ /opt/betelgeuse/lib/ 2>&1 | head -n 60' || echo "docker run ls failed rc=$?"
+            echo '### marker counts per binary (new CISA fix / old CISA error / INFO images)'
+            docker run --rm --entrypoint /bin/sh "${image}" -c '
+              for f in /opt/betelgeuse/bin/bel-server /opt/betelgeuse/bin/bel-inkling2 /opt/betelgeuse/lib/*.so*; do
+                [ -e "$f" ] || continue
+                printf "%s new=%s old=%s info=%s\n" "$f" \
+                  "$(grep -aFc "requires an explicit DSpark checkpoint" "$f" || true)" \
+                  "$(grep -aFc "DSpark and sparse CISA are unsupported" "$f" || true)" \
+                  "$(grep -aFc "INFO images=" "$f" || true)"
+              done
+            ' || echo "docker run markers failed rc=$?"
+            echo '### bel-server --version'
+            docker run --rm --entrypoint /bin/sh "${image}" -c '/opt/betelgeuse/bin/bel-server --version 2>&1 | head -n 3; true' || true
+          } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          docker run --rm --entrypoint /bin/sh "${image}" -c '
             set -eu
             candidates=""
             for f in /opt/betelgeuse/bin/bel-server /opt/betelgeuse/bin/bel-inkling2 /opt/betelgeuse/lib/*.so*; do
@@ -132,8 +156,6 @@ jobs:
             grep -aFq "INFO images=" $candidates
             echo "OK: CISA verify fix and upstream image-input markers present"
           '
-          docker run --rm --entrypoint /bin/sh "${{ steps.release.outputs.image }}" -c \
-            'ls -l /opt/betelgeuse/bin/bel-server; /opt/betelgeuse/bin/bel-server --version 2>/dev/null | head -n 3 || true'
 
       - name: Push image
         run: docker push "${{ steps.release.outputs.image }}"
