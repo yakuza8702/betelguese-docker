@@ -37,11 +37,13 @@ jobs:
           test -n "${asset_url}" -a "${asset_url}" != "null"
 
           mkdir -p dist/stage
-          curl -fL --retry 3 --connect-timeout 15 "${asset_url}" -o dist/betelgeuse.tar.gz
+          asset_file="$(basename "${asset_url}")"
+          curl -fL --retry 3 --connect-timeout 15 "${asset_url}" -o "dist/${asset_file}"
           if [ -n "${sums_url}" -a "${sums_url}" != "null" ]; then
             curl -fL --retry 3 "${sums_url}" -o dist/SHA256SUMS.txt
             (cd dist && grep -E '^[0-9a-f]{64}  betelgeuse-.*-linux-x86_64.*\.tar\.gz$' SHA256SUMS.txt | sha256sum --check --strict)
           fi
+          mv "dist/${asset_file}" dist/betelgeuse.tar.gz
           (cd dist && sha256sum betelgeuse.tar.gz > archive.sha256)
 
           tar -xzf dist/betelgeuse.tar.gz -C dist/stage
