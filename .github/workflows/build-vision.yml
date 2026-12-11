@@ -108,7 +108,7 @@ jobs:
       - name: Build source image (latest upstream tag + fork patches)
         if: steps.release.outputs.path == 'source'
         run: |
-          docker build --progress=plain \
+          docker buildx build --load --progress=plain \
             --build-arg BETELGEUSE_VERSION=${{ steps.release.outputs.version }} \
             -f Dockerfile.vision -t "${{ steps.release.outputs.image }}" .
 
