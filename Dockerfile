@@ -22,8 +22,15 @@ RUN set -eux; \
     cd /tmp; \
     sha256sum -c archive.sha256; \
     mkdir -p /opt/betelgeuse /data; \
-    tar -xzf betelgeuse.tar.gz -C /opt/betelgeuse --strip-components=1; \
-    chmod +x /opt/betelgeuse/bin/betelgeuse /opt/betelgeuse/run; \
+    tar -xzf betelgeuse.tar.gz -C /opt/betelgeuse; \
+    if [ ! -x /opt/betelgeuse/bin/bel-server ]; then \
+        top="$(find /opt/betelgeuse -mindepth 1 -maxdepth 1 -type d | head -n1)"; \
+        test -n "$top" && test -x "$top/bin/bel-server"; \
+        cp -a "$top"/. /opt/betelgeuse/; \
+        rm -rf "$top"; \
+    fi; \
+    chmod +x /opt/betelgeuse/bin/betelgeuse; \
+    chmod +x /opt/betelgeuse/run || true; \
     test -x /opt/betelgeuse/bin/bel-server; \
     test -x /opt/betelgeuse/bin/bel-cli; \
     rm -f /tmp/betelgeuse.tar.gz /tmp/archive.sha256
